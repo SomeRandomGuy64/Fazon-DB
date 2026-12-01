@@ -26,6 +26,11 @@ nav { display: flex; gap: 4px; flex-wrap: wrap; }
 nav button { background: none; border: 0; color: var(--muted); padding: 6px 12px; border-radius: 8px; cursor: pointer; font: inherit; }
 nav button.on { background: var(--panel); color: var(--ink); box-shadow: var(--shadow); }
 #syncinfo { margin-left: auto; color: var(--muted); font-size: 12px; display: flex; gap: 10px; align-items: center; }
+#syncbanner { display: none; flex: 1 0 100%; order: 99; margin: 0 -24px -10px; background: #b3261e; color: #fff; padding: 10px 24px; font-size: 13px; line-height: 1.45; }
+#syncbanner.on { display: block; }
+#syncbanner b { font-weight: 650; }
+#syncbanner code { font: 12px ui-monospace, monospace; background: rgba(0,0,0,.25); padding: 1px 5px; border-radius: 4px; word-break: break-word; }
+#synctext.bad { color: var(--unknown); font-weight: 600; }
 main { max-width: 1180px; margin: 0 auto; padding: 20px 24px 80px; }
 .btn { white-space: nowrap; background: var(--panel); color: var(--ink); border: 1px solid var(--line); border-radius: 8px; padding: 6px 12px; cursor: pointer; font: inherit; }
 .btn.primary { background: var(--accent); color: var(--accent-ink); border-color: var(--accent); }
@@ -97,7 +102,7 @@ a { color: var(--accent); }
 .alt { display: grid; grid-template-columns: 34px 52px 1fr; gap: 8px; align-items: center; padding: 4px 0; border-top: 1px dashed var(--line); cursor: pointer; }
 .alt:first-of-type { border-top: 0; }
 .alt .pos { color: var(--muted); font: 11px ui-monospace, monospace; }
-@media (max-width: 640px) { main { padding: 14px 16px 60px; } header { padding: 10px 16px; gap: 8px 16px; } nav button { padding: 6px 8px; } .card { grid-template-columns: 34px 1fr; } .card img { display: none; } }
+@media (max-width: 640px) { #syncbanner { margin: 0 -16px -10px; padding: 10px 16px; } main { padding: 14px 16px 60px; } header { padding: 10px 16px; gap: 8px 16px; } nav button { padding: 6px 8px; } .card { grid-template-columns: 34px 1fr; } .card img { display: none; } }
 </style>
 </head>
 <body>
@@ -113,6 +118,7 @@ a { color: var(--accent); }
     <button data-tab="suspended">Suspended</button>
   </nav>
   <div id="syncinfo"><span id="synctext"></span><button class="btn" id="syncbtn">Sync now</button></div>
+  <div id="syncbanner" role="alert"></div>
 </header>
 <main id="main"></main>
 <aside id="drawer"></aside>
@@ -496,11 +502,25 @@ function show(tab) {
 document.querySelectorAll('nav button').forEach(b => b.onclick = () => show(b.dataset.tab));
 document.addEventListener('keydown', e => { if (e.key === 'Escape') $('#drawer').classList.remove('open'); });
 
-async function refreshSync() { try { const s = await apiAny('/api/status'); $('#synctext').textContent = 'Anki sync ' + ago(s.last_sync); } catch {} }
+// Red banner on every tab while the Anki sync is failing (sync_health from /api/status).
+function showSyncHealth(h) {
+  const b = $('#syncbanner'), t = $('#synctext');
+  const bad = !!(h && h.failing);
+  b.classList.toggle('on', bad);
+  t.classList.toggle('bad', bad);
+  if (bad) {
+    b.innerHTML = `<b>Anki sync is failing</b> — ${h.fails} attempt${h.fails === 1 ? '' : 's'} in a row since ${esc(new Date(h.since).toLocaleString())}`
+      + (h.ok_at ? ` (last good sync ${esc(ago(h.ok_at))})` : '')
+      + `. Reviews and Known Words moves aren't reaching the database, so known words, i+N and mining are stale.<br><code>${esc(h.error)}</code>`;
+  }
+}
+async function refreshSync() { try { const s = await apiAny('/api/status'); const h = s.sync_health || {};
+  $('#synctext').textContent = h.failing ? 'Anki sync FAILING' : (h.anki_closed ? 'Anki closed · last sync ' : 'Anki sync ') + (h.failing ? '' : ago(s.last_sync));
+  showSyncHealth(h); } catch {} }
 $('#syncbtn').onclick = async () => { $('#syncbtn').disabled = true; $('#synctext').textContent = 'Syncing…';
   try { const r = await api('/api/sync', {method: 'POST'}); $('#synctext').textContent = r.result; } catch (e) { $('#synctext').textContent = e.message; }
-  $('#syncbtn').disabled = false; };
-setInterval(refreshSync, 60000); refreshSync();
+  $('#syncbtn').disabled = false; refreshSync(); };
+setInterval(refreshSync, 30000); refreshSync();
 show(state.tab);
 </script>
 </body>

@@ -149,6 +149,9 @@ func run(db *sql.DB, cmd string, args []string) error {
 	case "sync":
 		st, err := syncOnce(db, *days, *full)
 		if err != nil {
+			if h := getSyncHealth(db); h.Failing {
+				fmt.Fprintf(os.Stderr, "SYNC FAILING (%d in a row since %s): %s\n", h.Fails, h.Since, h.Error)
+			}
 			return err
 		}
 		fmt.Println(st)
