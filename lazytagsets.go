@@ -28,7 +28,11 @@ const allDecks = -1 // tagset_stale_decks sentinel: every set is stale
 // drop and re-create them (CREATE TRIGGER IF NOT EXISTS never replaces one).
 // v2: UPDATE triggers fire only when a value really changes — the sync's
 // per-minute deck upsert had been marking every set stale.
-const lazyTagsetVersion = "2"
+// v3: no INSERT OR IGNORE in the triggers. An UPSERT (the sync's notes/cards
+// INSERT … ON CONFLICT DO UPDATE) overrides a trigger's own conflict clause, so
+// OR IGNORE became ABORT: once a deck was marked, every later sync touching it
+// failed with "UNIQUE constraint failed: tagset_stale_decks.deck_id".
+const lazyTagsetVersion = "3"
 
 const lazyTagsetSchema = `
 CREATE TABLE IF NOT EXISTS tagset_stale_decks(deck_id INTEGER PRIMARY KEY);
@@ -38,49 +42,49 @@ WHEN (OLD.n_unknown = 1 OR NEW.n_unknown = 1)
   AND (OLD.n_unknown IS NOT NEW.n_unknown OR OLD.unk_morph IS NOT NEW.unk_morph OR OLD.sentence IS NOT NEW.sentence
        OR OLD.clen IS NOT NEW.clen OR OLD.deck_id IS NOT NEW.deck_id)
 BEGIN
-  INSERT OR IGNORE INTO tagset_stale_decks VALUES(COALESCE(OLD.deck_id, 0));
-  INSERT OR IGNORE INTO tagset_stale_decks VALUES(COALESCE(NEW.deck_id, 0));
+  INSERT INTO tagset_stale_decks SELECT COALESCE(OLD.deck_id, 0) WHERE NOT EXISTS (SELECT 1 FROM tagset_stale_decks WHERE deck_id = COALESCE(OLD.deck_id, 0));
+  INSERT INTO tagset_stale_decks SELECT COALESCE(NEW.deck_id, 0) WHERE NOT EXISTS (SELECT 1 FROM tagset_stale_decks WHERE deck_id = COALESCE(NEW.deck_id, 0));
 END;
 CREATE TRIGGER IF NOT EXISTS ts_note_del AFTER DELETE ON notes WHEN OLD.n_unknown = 1
-BEGIN INSERT OR IGNORE INTO tagset_stale_decks VALUES(COALESCE(OLD.deck_id, 0)); END;
+BEGIN INSERT INTO tagset_stale_decks SELECT COALESCE(OLD.deck_id, 0) WHERE NOT EXISTS (SELECT 1 FROM tagset_stale_decks WHERE deck_id = COALESCE(OLD.deck_id, 0)); END;
 
 CREATE TRIGGER IF NOT EXISTS ts_mined_note_ins AFTER INSERT ON notes
 WHEN COALESCE(NEW.word, '') != '' AND NOT EXISTS (SELECT 1 FROM decks d WHERE d.id = NEW.deck_id AND d.is_pool = 1)
-BEGIN INSERT OR IGNORE INTO tagset_stale_decks VALUES(-1); END;
+BEGIN INSERT INTO tagset_stale_decks SELECT -1 WHERE NOT EXISTS (SELECT 1 FROM tagset_stale_decks WHERE deck_id = -1); END;
 CREATE TRIGGER IF NOT EXISTS ts_mined_note_upd AFTER UPDATE OF word, deck_id ON notes
 WHEN (OLD.word IS NOT NEW.word OR OLD.deck_id IS NOT NEW.deck_id)
   AND NOT (EXISTS (SELECT 1 FROM decks d WHERE d.id = OLD.deck_id AND d.is_pool = 1)
        AND EXISTS (SELECT 1 FROM decks d WHERE d.id = NEW.deck_id AND d.is_pool = 1))
-BEGIN INSERT OR IGNORE INTO tagset_stale_decks VALUES(-1); END;
+BEGIN INSERT INTO tagset_stale_decks SELECT -1 WHERE NOT EXISTS (SELECT 1 FROM tagset_stale_decks WHERE deck_id = -1); END;
 CREATE TRIGGER IF NOT EXISTS ts_mined_note_del AFTER DELETE ON notes
 WHEN COALESCE(OLD.word, '') != '' AND NOT EXISTS (SELECT 1 FROM decks d WHERE d.id = OLD.deck_id AND d.is_pool = 1)
-BEGIN INSERT OR IGNORE INTO tagset_stale_decks VALUES(-1); END;
+BEGIN INSERT INTO tagset_stale_decks SELECT -1 WHERE NOT EXISTS (SELECT 1 FROM tagset_stale_decks WHERE deck_id = -1); END;
 
 CREATE TRIGGER IF NOT EXISTS ts_card_upd AFTER UPDATE OF type ON cards
 WHEN (COALESCE(OLD.type, 0) != 0) != (COALESCE(NEW.type, 0) != 0)
   AND EXISTS (SELECT 1 FROM notes n JOIN decks d ON d.id = n.deck_id WHERE n.id = NEW.note_id AND d.is_pool = 0 AND COALESCE(n.word, '') != '')
-BEGIN INSERT OR IGNORE INTO tagset_stale_decks VALUES(-1); END;
+BEGIN INSERT INTO tagset_stale_decks SELECT -1 WHERE NOT EXISTS (SELECT 1 FROM tagset_stale_decks WHERE deck_id = -1); END;
 CREATE TRIGGER IF NOT EXISTS ts_card_ins AFTER INSERT ON cards
 WHEN COALESCE(NEW.type, 0) != 0
   AND EXISTS (SELECT 1 FROM notes n JOIN decks d ON d.id = n.deck_id WHERE n.id = NEW.note_id AND d.is_pool = 0 AND COALESCE(n.word, '') != '')
-BEGIN INSERT OR IGNORE INTO tagset_stale_decks VALUES(-1); END;
+BEGIN INSERT INTO tagset_stale_decks SELECT -1 WHERE NOT EXISTS (SELECT 1 FROM tagset_stale_decks WHERE deck_id = -1); END;
 CREATE TRIGGER IF NOT EXISTS ts_card_del AFTER DELETE ON cards
 WHEN COALESCE(OLD.type, 0) != 0
   AND EXISTS (SELECT 1 FROM notes n JOIN decks d ON d.id = n.deck_id WHERE n.id = OLD.note_id AND d.is_pool = 0 AND COALESCE(n.word, '') != '')
-BEGIN INSERT OR IGNORE INTO tagset_stale_decks VALUES(-1); END;
+BEGIN INSERT INTO tagset_stale_decks SELECT -1 WHERE NOT EXISTS (SELECT 1 FROM tagset_stale_decks WHERE deck_id = -1); END;
 
-CREATE TRIGGER IF NOT EXISTS ts_mined_ins AFTER INSERT ON mined BEGIN INSERT OR IGNORE INTO tagset_stale_decks VALUES(-1); END;
-CREATE TRIGGER IF NOT EXISTS ts_mined_del AFTER DELETE ON mined BEGIN INSERT OR IGNORE INTO tagset_stale_decks VALUES(-1); END;
-CREATE TRIGGER IF NOT EXISTS ts_susp_ins AFTER INSERT ON suspended_words BEGIN INSERT OR IGNORE INTO tagset_stale_decks VALUES(-1); END;
-CREATE TRIGGER IF NOT EXISTS ts_susp_del AFTER DELETE ON suspended_words BEGIN INSERT OR IGNORE INTO tagset_stale_decks VALUES(-1); END;
+CREATE TRIGGER IF NOT EXISTS ts_mined_ins AFTER INSERT ON mined BEGIN INSERT INTO tagset_stale_decks SELECT -1 WHERE NOT EXISTS (SELECT 1 FROM tagset_stale_decks WHERE deck_id = -1); END;
+CREATE TRIGGER IF NOT EXISTS ts_mined_del AFTER DELETE ON mined BEGIN INSERT INTO tagset_stale_decks SELECT -1 WHERE NOT EXISTS (SELECT 1 FROM tagset_stale_decks WHERE deck_id = -1); END;
+CREATE TRIGGER IF NOT EXISTS ts_susp_ins AFTER INSERT ON suspended_words BEGIN INSERT INTO tagset_stale_decks SELECT -1 WHERE NOT EXISTS (SELECT 1 FROM tagset_stale_decks WHERE deck_id = -1); END;
+CREATE TRIGGER IF NOT EXISTS ts_susp_del AFTER DELETE ON suspended_words BEGIN INSERT INTO tagset_stale_decks SELECT -1 WHERE NOT EXISTS (SELECT 1 FROM tagset_stale_decks WHERE deck_id = -1); END;
 CREATE TRIGGER IF NOT EXISTS ts_susp_upd AFTER UPDATE ON suspended_words
-WHEN OLD.morph_id IS NOT NEW.morph_id OR OLD.note_id IS NOT NEW.note_id OR OLD.word IS NOT NEW.word BEGIN INSERT OR IGNORE INTO tagset_stale_decks VALUES(-1); END;
-CREATE TRIGGER IF NOT EXISTS ts_smark_ins AFTER INSERT ON suspend_marks BEGIN INSERT OR IGNORE INTO tagset_stale_decks VALUES(-1); END;
-CREATE TRIGGER IF NOT EXISTS ts_smark_del AFTER DELETE ON suspend_marks BEGIN INSERT OR IGNORE INTO tagset_stale_decks VALUES(-1); END;
+WHEN OLD.morph_id IS NOT NEW.morph_id OR OLD.note_id IS NOT NEW.note_id OR OLD.word IS NOT NEW.word BEGIN INSERT INTO tagset_stale_decks SELECT -1 WHERE NOT EXISTS (SELECT 1 FROM tagset_stale_decks WHERE deck_id = -1); END;
+CREATE TRIGGER IF NOT EXISTS ts_smark_ins AFTER INSERT ON suspend_marks BEGIN INSERT INTO tagset_stale_decks SELECT -1 WHERE NOT EXISTS (SELECT 1 FROM tagset_stale_decks WHERE deck_id = -1); END;
+CREATE TRIGGER IF NOT EXISTS ts_smark_del AFTER DELETE ON suspend_marks BEGIN INSERT INTO tagset_stale_decks SELECT -1 WHERE NOT EXISTS (SELECT 1 FROM tagset_stale_decks WHERE deck_id = -1); END;
 CREATE TRIGGER IF NOT EXISTS ts_smark_upd AFTER UPDATE ON suspend_marks
-WHEN OLD.base IS NOT NEW.base OR OLD.reading IS NOT NEW.reading OR OLD.allowed IS NOT NEW.allowed BEGIN INSERT OR IGNORE INTO tagset_stale_decks VALUES(-1); END;
+WHEN OLD.base IS NOT NEW.base OR OLD.reading IS NOT NEW.reading OR OLD.allowed IS NOT NEW.allowed BEGIN INSERT INTO tagset_stale_decks SELECT -1 WHERE NOT EXISTS (SELECT 1 FROM tagset_stale_decks WHERE deck_id = -1); END;
 CREATE TRIGGER IF NOT EXISTS ts_deck_upd AFTER UPDATE OF name, is_pool ON decks
-WHEN OLD.name IS NOT NEW.name OR OLD.is_pool IS NOT NEW.is_pool BEGIN INSERT OR IGNORE INTO tagset_stale_decks VALUES(-1); END;
+WHEN OLD.name IS NOT NEW.name OR OLD.is_pool IS NOT NEW.is_pool BEGIN INSERT INTO tagset_stale_decks SELECT -1 WHERE NOT EXISTS (SELECT 1 FROM tagset_stale_decks WHERE deck_id = -1); END;
 
 CREATE TRIGGER IF NOT EXISTS ts_cfg_upd AFTER UPDATE OF prefix, pool, creators, zatsudan, cap, ideal_len, min_len, max_len, enabled ON tagsets
 WHEN OLD.prefix IS NOT NEW.prefix OR OLD.pool IS NOT NEW.pool OR OLD.creators IS NOT NEW.creators OR OLD.zatsudan IS NOT NEW.zatsudan

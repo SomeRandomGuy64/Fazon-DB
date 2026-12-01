@@ -134,6 +134,7 @@ type statusInfo struct {
 	Tagsets      []tagsetInfo   `json:"tagsets"`
 	LastImport   string         `json:"last_import"`
 	LastSync     string         `json:"last_sync"`
+	SyncHealth   syncHealth     `json:"sync_health"`
 	LastBackup   string         `json:"last_backup"`
 	Coverage     float64        `json:"token_coverage_pct"`
 }
@@ -196,6 +197,7 @@ func getStatus(db *sql.DB) statusInfo {
 		rows.Close()
 	}
 	s.LastImport, s.LastSync, s.LastBackup = getMeta(db, "last_import"), getMeta(db, "last_sync"), getMeta(db, "last_backup")
+	s.SyncHealth = getSyncHealth(db)
 	return s
 }
 

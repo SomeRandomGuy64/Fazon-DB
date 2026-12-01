@@ -28,7 +28,7 @@ func (s syncStats) String() string {
 
 // syncOnce pulls what changed in Anki since `days` ago (1 = today) and applies it.
 // full=true also re-checks every studied card (catches resets/forgets).
-func syncOnce(db *sql.DB, days int, full bool) (syncStats, error) {
+func syncOnceRaw(db *sql.DB, days int, full bool) (syncStats, error) {
 	writeMu.Lock()
 	defer writeMu.Unlock()
 	var st syncStats
@@ -390,6 +390,7 @@ func syncLoop(db *sql.DB, every time.Duration) {
 	first := true
 	for {
 		st, err := syncOnce(db, 1, first)
+		alertSyncHealth(db)
 		if err != nil {
 			log.Printf("sync: %v", err)
 		} else if st.notes+st.cards > 0 {
